@@ -35,7 +35,7 @@ An end-to-end time-series forecasting case study for weekly beverage sales acros
 
 ## Setup
 
-Use Python 3.10 or newer. TensorFlow and Prophet may require platform-specific installation steps.
+Use Python 3.10 or newer. TensorFlow and Prophet may require platform-specific installation steps. For just the regression tests and API, use `python -m pip install -r requirements-test.txt` instead.
 
 ```bash
 python -m venv .venv
@@ -71,7 +71,7 @@ python train_models.py
 python model_selection.py
 ```
 
-Model training can take several minutes and requires the full dependency set. The committed results let reviewers inspect the API and dashboard without retraining.
+Model training can take several minutes and requires the full dependency set. The committed results let reviewers inspect the API and dashboard without retraining. They predate the LSTM and XGBoost corrections in this branch. The saved XGBoost artifact has no usable state results, so the API does not rank it. A ready API does not imply all models are available or that the stored models were retrained. Rebuild and compare the outputs before making any accuracy claim.
 
 ## Evaluation
 
@@ -79,7 +79,15 @@ The current scripts use the final eight weekly observations as a holdout and rep
 
 The per-state “best model” is chosen using error on that holdout. Therefore those selected-model scores are not an unbiased estimate of future performance. A stronger comparison should use rolling-origin backtesting, keep model selection separate from final evaluation, and compare against a seasonal-naive baseline before making performance claims.
 
-Run the metric regression tests with:
+Run the seasonal-naive benchmark on the same eight historical weeks with:
+
+```bash
+python forecast_baseline.py --output baseline.csv
+```
+
+It uses the corresponding training weeks from one year earlier and reports states with insufficient history rather than fabricating a score. Choose a new output filename on reruns. The model-ranking endpoint reports the valid state count per model; averages on different state sets should not be treated as head-to-head results. The current weekly data preparation interpolates missing observations before the split, so even rebuilt scores are exploratory until missing-data handling and an independent final evaluation are addressed.
+
+Run the regression suite with:
 
 ```bash
 python -m unittest discover -s tests -v

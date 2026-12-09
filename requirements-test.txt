@@ -1,0 +1,8 @@
+# Regression tests and read-only API; no full model training dependencies.
+pandas>=2.2,<3.1
+numpy>=1.26,<3
+scikit-learn>=1.4,<2
+joblib>=1.4,<2
+fastapi>=0.110,<1
+httpx>=0.27,<1
+uvicorn>=0.27,<1
