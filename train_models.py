@@ -137,16 +137,9 @@ import tensorflow as tf
 from tensorflow.keras.models import Sequential
 from tensorflow.keras.layers import LSTM, Dense, Dropout
 from tensorflow.keras.callbacks import EarlyStopping
-from sklearn.preprocessing import MinMaxScaler
+from forecast_lstm import lstm_training_inputs
 
 LOOKBACK = 12
-
-def _seq(data, lb):
-    X, y = [], []
-    for j in range(lb, len(data)):
-        X.append(data[j - lb:j, 0])
-        y.append(data[j, 0])
-    return np.array(X), np.array(y)
 
 def _lstm(lb):
     net = Sequential([
@@ -164,27 +157,22 @@ lstm_results = {}
 lstm_scalers = {}
 
 for i, state in enumerate(states):
-    raw = weekly_data[state].values.reshape(-1, 1)
+    raw = weekly_data[state].to_numpy()
     try:
-        scaler = MinMaxScaler()
-        scaled = scaler.fit_transform(raw)
-        train_sc = scaled[:-HORIZON]
-        val_act  = weekly_data[state].iloc[-HORIZON:]
-
-        X, y = _seq(train_sc, LOOKBACK)
-        X    = X.reshape(X.shape[0], LOOKBACK, 1)
+        scaler, seed, X, y, X_val, y_val = lstm_training_inputs(raw, HORIZON, LOOKBACK)
+        val_act = weekly_data[state].iloc[-HORIZON:]
 
         model = _lstm(LOOKBACK)
         model.fit(
             X, y, epochs=100, batch_size=16,
-            validation_split=0.1, verbose=0,
+            validation_data=(X_val, y_val), shuffle=False, verbose=0,
             callbacks=[EarlyStopping(monitor="val_loss", patience=10, restore_best_weights=True)],
         )
 
-        seq   = train_sc[-LOOKBACK:].copy()
+        seq   = seed.copy()
         preds_sc = []
         for _ in range(HORIZON):
-            p = float(np.clip(model.predict(seq.reshape(1, LOOKBACK, 1), verbose=0)[0, 0], 0, 1))
+            p = float(model.predict(seq.reshape(1, LOOKBACK, 1), verbose=0)[0, 0])
             preds_sc.append(p)
             seq = np.append(seq[1:], [[p]], axis=0)
 
