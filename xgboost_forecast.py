@@ -6,47 +6,17 @@ import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 from xgboost import XGBRegressor
 from forecast_metrics import calculate_metrics
+from forecast_features import FEATURES, next_features
+from forecast_recursive import recursive_predictions
 
 warnings.filterwarnings("ignore")
 
 HORIZON = 8
-FEATURES = [
-    "lag_1", "lag_4", "lag_52",
-    "rolling_mean_4", "rolling_mean_12", "rolling_std_4",
-    "week_of_year", "month", "quarter", "year", "is_holiday",
-]
-
 # ── load ──────────────────────────────────────────────────
 state_datasets = joblib.load("artifacts/state_datasets.pkl")
 weekly_data    = joblib.load("artifacts/weekly_data.pkl")
 states         = sorted(state_datasets.keys())
 print(f"loaded {len(states)} states — fitting xgboost\n")
-
-
-def _forecast_recursive(model, series, val_idx, horizon):
-    hist = series.copy()
-    preds = []
-
-    for step in range(horizon):
-        v = hist.values
-        lag_1  = v[-1]
-        lag_4  = v[-4]  if len(v) >= 4  else v[0]
-        lag_52 = v[-52] if len(v) >= 52 else v[0]
-
-        fd = val_idx[step]
-        row = np.array([[
-            lag_1, lag_4, lag_52,
-            np.mean(v[-4:]),  np.mean(v[-12:]),  np.std(v[-4:]),
-            fd.isocalendar().week, fd.month,
-            (fd.month - 1) // 3 + 1, fd.year,
-            1 if fd.month in (1, 7, 11, 12) else 0,
-        ]])
-
-        pred = max(float(model.predict(pd.DataFrame(row, columns=FEATURES))[0]), 0)
-        preds.append(pred)
-        hist = pd.concat([hist, pd.Series([pred], index=[fd])])
-
-    return preds
 
 
 results = {}
@@ -72,13 +42,16 @@ for i, state in enumerate(states):
         )
         m.fit(train[FEATURES], train["y"])
 
-        preds  = _forecast_recursive(m, series, val.index, HORIZON)
+        def predict_one(history, date):
+            return max(float(m.predict(next_features(history, date))[0]), 0)
+
+        preds = recursive_predictions(series.iloc[:-HORIZON], val.index, predict_one)
         actual = series.iloc[-HORIZON:]
 
         mae, rmse, mape = calculate_metrics(actual, preds)
 
         results[state] = {
-            "forecast": pd.Series(preds, index=val.index),
+            "forecast": preds,
             "actual":   actual,
             "mae":      mae,
             "rmse":     rmse,
