@@ -3,6 +3,8 @@ import numpy as np
 import joblib
 import warnings
 
+from forecast_features import build_features
+
 warnings.filterwarnings("ignore")
 
 HORIZON = 8
@@ -19,24 +21,6 @@ def to_weekly(sdf):
     return s.ffill().bfill()
 
 
-def build_features(series, state):
-    out = pd.DataFrame({"y": series}, index=series.index)
-    out["lag_1"]  = out["y"].shift(1)
-    out["lag_4"]  = out["y"].shift(4)
-    out["lag_52"] = out["y"].shift(52)
-
-    base = out["y"].shift(1)
-    out["rolling_mean_4"]  = base.rolling(4).mean()
-    out["rolling_mean_12"] = base.rolling(12).mean()
-    out["rolling_std_4"]   = base.rolling(4).std()
-
-    out["week_of_year"] = out.index.isocalendar().week.astype(int)
-    out["month"]        = out.index.month
-    out["quarter"]      = out.index.quarter
-    out["year"]         = out.index.year
-    out["is_holiday"]   = 0
-    out["state"]        = state
-    return out.dropna()
 
 
 print("resampling to weekly...")

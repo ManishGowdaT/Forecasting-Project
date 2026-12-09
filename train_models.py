@@ -10,6 +10,7 @@ import pandas as pd
 import joblib
 from forecast_metrics import calculate_metrics
 from forecast_recursive import recursive_predictions
+from forecast_features import FEATURES, next_features
 
 warnings.filterwarnings("ignore")
 logging.getLogger("prophet").setLevel(logging.ERROR)
@@ -17,12 +18,6 @@ logging.getLogger("cmdstanpy").setLevel(logging.ERROR)
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
 
 HORIZON  = 8
-FEATURES = [
-    "lag_1", "lag_4", "lag_52",
-    "rolling_mean_4", "rolling_mean_12", "rolling_std_4",
-    "week_of_year", "month", "quarter", "year", "is_holiday",
-]
-
 state_datasets = joblib.load("artifacts/state_datasets.pkl")
 weekly_data    = joblib.load("artifacts/weekly_data.pkl")
 states         = sorted(state_datasets.keys())
@@ -98,17 +93,7 @@ for i, state in enumerate(states):
         m.fit(train[FEATURES], train["y"])
 
         def predict_one(history, fd):
-            v = history.to_numpy()
-            row = np.array([[
-                v[-1],
-                v[-4]  if len(v) >= 4  else v[0],
-                v[-52] if len(v) >= 52 else v[0],
-                np.mean(v[-4:]),  np.mean(v[-12:]),  np.std(v[-4:]),
-                fd.isocalendar().week, fd.month,
-                (fd.month - 1) // 3 + 1, fd.year,
-                1 if fd.month in (1, 7, 11, 12) else 0,
-            ]])
-            return max(float(m.predict(pd.DataFrame(row, columns=FEATURES))[0]), 0)
+            return max(float(m.predict(next_features(history, fd))[0]), 0)
 
         preds = recursive_predictions(series.iloc[:-HORIZON], val.index, predict_one)
         actual = series.iloc[-HORIZON:]
