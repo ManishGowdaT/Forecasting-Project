@@ -1,4 +1,5 @@
 import joblib
+from forecast_selection import stored_selection
 import warnings
 
 warnings.filterwarnings("ignore")
@@ -12,21 +13,10 @@ all_results = {
 }
 states = sorted(weekly_data.keys())
 
-selection = {}
-for state in states:
-    best_name, best_mape = None, float("inf")
-    for name, res in all_results.items():
-        r = res.get(state)
-        if r and r["mape"] < best_mape:
-            best_mape = r["mape"]
-            best_name = name
-    selection[state] = {
-        "best_model": best_name,
-        "best_mape":  best_mape,
-        "forecast":   all_results[best_name][state]["forecast"],
-        "actual":     all_results[best_name][state]["actual"],
-        "rmse":       all_results[best_name][state]["rmse"],
-    }
+selection = stored_selection(weekly_data, all_results)
+missing = sorted(set(states) - set(selection))
+if missing:
+    print(f'No comparable result for: {", ".join(missing)}')
 
 joblib.dump(selection, "artifacts/best_model_selection.pkl")
 print("saved → artifacts/best_model_selection.pkl\n")

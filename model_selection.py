@@ -1,6 +1,7 @@
 import pandas as pd
 import numpy as np
 import joblib
+from forecast_selection import comparable_results, stored_selection
 import warnings
 import matplotlib.pyplot as plt
 
@@ -18,34 +19,24 @@ states = sorted(weekly_data.keys())
 print(f"comparing 4 models across {len(states)} states\n")
 
 # ── pick best per state ───────────────────────────────────
-selection = {}
-rows      = []
+selection = stored_selection(weekly_data, all_results)
+if not selection:
+    raise RuntimeError("No comparable results; review the evaluation artifacts")
 
+rows = []
+state_results = {}
 for state in states:
-    best_name, best_mape = None, float("inf")
-    row = {"State": state}
-
-    for name, res in all_results.items():
-        r = res.get(state)
-        if r is None:
-            row[name] = None
-            continue
-        row[name] = round(r["mape"], 1)
-        if r["mape"] < best_mape:
-            best_mape = r["mape"]
-            best_name = name
-
-    row["winner"] = best_name
-    row["mape"]   = round(best_mape, 1)
-    rows.append(row)
-
-    selection[state] = {
-        "best_model": best_name,
-        "best_mape":  best_mape,
-        "forecast":   all_results[best_name][state]["forecast"],
-        "actual":     all_results[best_name][state]["actual"],
-        "rmse":       all_results[best_name][state]["rmse"],
-    }
+    series = weekly_data[state]
+    candidates = comparable_results(state, all_results, series.iloc[-8:]) if len(series) >= 8 else {}
+    state_results[state] = candidates
+    winner = selection.get(state)
+    rows.append({
+        "State": state,
+        **{name: round(float(candidates[name]["mape"]), 1) if name in candidates else None
+           for name in all_results},
+        "winner": winner["best_model"] if winner else "N/A",
+        "mape": round(winner["best_mape"], 1) if winner else None,
+    })
 
 comp = pd.DataFrame(rows).set_index("State")
 
@@ -77,6 +68,8 @@ print(f"\noverall winner: {top}  ({wins[top]}/{len(states)} states)")
 print(f"\n{'state':<22} {'model':<12} {'mape':>7}  {'avg wk forecast':>18}")
 print("-" * 64)
 for state in states:
+    if state not in selection:
+        continue
     info = selection[state]
     avg  = info["forecast"].mean()
     print(f"{state:<22} {info['best_model']:<12} {info['best_mape']:>6.1f}%  ${avg:>16,.0f}")
@@ -96,7 +89,8 @@ for j, (n, c) in enumerate(zip(names, counts)):
     axes[0].text(j, c + 0.05, str(c), ha="center", fontweight="bold")
 
 # boxplot
-mape_lists = {n: [r["mape"] for r in res.values() if r] for n, res in all_results.items()}
+mape_lists = {n: [float(rs[n]["mape"]) for rs in state_results.values() if n in rs]
+              for n in all_results}
 axes[1].boxplot(list(mape_lists.values()), labels=list(mape_lists.keys()), patch_artist=True,
                 boxprops=dict(facecolor="lightblue"))
 axes[1].axhline(20, color="red", ls="--", alpha=0.5)
