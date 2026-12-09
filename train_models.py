@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import joblib
 from forecast_metrics import calculate_metrics
+from forecast_recursive import recursive_predictions
 
 warnings.filterwarnings("ignore")
 logging.getLogger("prophet").setLevel(logging.ERROR)
@@ -96,11 +97,8 @@ for i, state in enumerate(states):
         )
         m.fit(train[FEATURES], train["y"])
 
-        hist  = series.copy()
-        preds = []
-        for step in range(HORIZON):
-            v  = hist.values
-            fd = val.index[step]
+        def predict_one(history, fd):
+            v = history.to_numpy()
             row = np.array([[
                 v[-1],
                 v[-4]  if len(v) >= 4  else v[0],
@@ -110,14 +108,13 @@ for i, state in enumerate(states):
                 (fd.month - 1) // 3 + 1, fd.year,
                 1 if fd.month in (1, 7, 11, 12) else 0,
             ]])
-            pred = max(float(m.predict(pd.DataFrame(row, columns=FEATURES))[0]), 0)
-            preds.append(pred)
-            hist = pd.concat([hist, pd.Series([pred], index=[fd])])
+            return max(float(m.predict(pd.DataFrame(row, columns=FEATURES))[0]), 0)
 
+        preds = recursive_predictions(series.iloc[:-HORIZON], val.index, predict_one)
         actual = series.iloc[-HORIZON:]
         mae, rmse, mape = calc_metrics(actual.values, preds)
         xgb_results[state] = {
-            "forecast": pd.Series(preds, index=val.index),
+            "forecast": preds,
             "actual": actual, "mae": mae, "rmse": rmse, "mape": mape,
         }
         xgb_models[state] = m
