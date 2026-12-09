@@ -1,17 +1,9 @@
-import os
 from pathlib import Path
-os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
+from statistics import mean
 
-import matplotlib
-matplotlib.use("Agg")
-
-import warnings
-warnings.filterwarnings("ignore")
-
-import numpy as np
-import pandas as pd
 import joblib
 from forecast_metrics import result_is_usable
+from forecast_selection import comparable_results, stored_selection
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -24,7 +16,6 @@ ARTIFACTS = PROJECT_ROOT / "artifacts"
 print("loading artifacts...")
 
 weekly_data = joblib.load(ARTIFACTS / "weekly_data.pkl")
-selection   = joblib.load(ARTIFACTS / "best_model_selection.pkl")
 
 model_results = {
     "ARIMA":   joblib.load(ARTIFACTS / "arima_results.pkl"),
@@ -33,7 +24,8 @@ model_results = {
     "LSTM":    joblib.load(ARTIFACTS / "lstm_results.pkl"),
 }
 
-STATES = sorted(weekly_data.keys())
+selection = stored_selection(weekly_data, model_results)
+STATES = sorted(weekly_data)
 print(f"ready — {len(STATES)} states, 4 models")
 
 # ── app ───────────────────────────────────────────────────
@@ -66,6 +58,18 @@ def _match_state(raw: str):
 
 def _match_model(raw: str):
     return next((m for m in model_results if m.lower() == raw.lower()), None)
+
+def _state_candidates(state):
+    series = weekly_data[state]
+    return comparable_results(state, model_results, series.iloc[-8:]) if len(series) >= 8 else {}
+
+
+def _selected(state):
+    info = selection.get(state)
+    if info is None:
+        raise HTTPException(503, f"No comparable stored results for {state}")
+    return info
+
 
 def _serialize(state: str, model_name: str, res: dict) -> dict:
     if not result_is_usable(res):
@@ -102,14 +106,12 @@ def root():
 
 @app.get("/health", tags=["health"])
 def health():
-    counts = {name: sum(result_is_usable(results.get(state)) for state in STATES)
-              for name, results in model_results.items()}
-    uncovered = [state for state in STATES if not any(
-        result_is_usable(results.get(state)) for results in model_results.values())]
+    by_state = [_state_candidates(state) for state in STATES]
+    counts = {name: sum(name in candidates for candidates in by_state) for name in model_results}
+    uncovered = [state for state, candidates in zip(STATES, by_state) if not candidates]
     return {"status": "degraded" if uncovered else "ready",
             "states": len(STATES), "valid_results_per_model": counts,
             "states_without_valid_results": uncovered}
-
 
 @app.get("/states", tags=["info"])
 def get_states():
@@ -118,25 +120,28 @@ def get_states():
 
 @app.get("/models", tags=["info"])
 def get_models():
+    by_state = [_state_candidates(state) for state in STATES]
     summary = {}
-    for name, res in model_results.items():
-        mapes = [v["mape"] for v in res.values() if v]
-        rmses = [v["rmse"] for v in res.values() if v]
+    for name in model_results:
+        results = [candidates[name] for candidates in by_state if name in candidates]
+        mapes = [float(r["mape"]) for r in results]
+        rmses = [float(r["rmse"]) for r in results]
         summary[name] = {
-            "states_trained": len(mapes),
-            "avg_mape":  round(float(np.mean(mapes)), 2),
-            "avg_rmse":  round(float(np.mean(rmses)), 2),
-            "best_mape": round(float(np.min(mapes)), 2),
-            "worst_mape": round(float(np.max(mapes)), 2),
+            "states_trained": len(results),
+            "avg_mape": round(mean(mapes), 2) if mapes else None,
+            "avg_rmse": round(mean(rmses), 2) if rmses else None,
+            "best_mape": round(min(mapes), 2) if mapes else None,
+            "worst_mape": round(max(mapes), 2) if mapes else None,
         }
-    ranked = sorted(summary.items(), key=lambda x: x[1]["avg_mape"])
+    ranked = sorted(summary, key=lambda k: (
+        summary[k]["avg_mape"] is None, summary[k]["avg_mape"] or 0, k))
     return {
         "rankings": [
-            {"rank": i + 1, "model": name, **stats}
-            for i, (name, stats) in enumerate(ranked)
+            {"rank": i + 1 if summary[name]["states_trained"] else None,
+             "model": name, **summary[name]}
+            for i, name in enumerate(ranked)
         ]
     }
-
 
 @app.get("/predict/{state}", tags=["forecast"])
 def predict(state: str):
@@ -144,7 +149,7 @@ def predict(state: str):
     if not matched:
         raise HTTPException(404, f"state '{state}' not found — see /states")
 
-    info  = selection[matched]
+    info  = _selected(matched)
     name  = info["best_model"]
     res   = model_results[name][matched]
     return {"best_model": name, **_serialize(matched, name, res)}
@@ -164,6 +169,8 @@ def predict_with_model(state: str, model: str):
     if res is None:
         raise HTTPException(404, f"no {m_name} result for {matched}")
 
+    if m_name not in _state_candidates(matched):
+        raise HTTPException(503, f"No comparable {m_name} result for {matched}")
     return _serialize(matched, m_name, res)
 
 
@@ -173,12 +180,9 @@ def best_model(state: str):
     if not matched:
         raise HTTPException(404, f"state '{state}' not found")
 
-    info  = selection[matched]
-    mapes = {
-        name: round(res[matched]["mape"], 2)
-        for name, res in model_results.items()
-        if result_is_usable(res.get(matched))
-    }
+    info = _selected(matched)
+    mapes = {name: round(float(result["mape"]), 2)
+             for name, result in _state_candidates(matched).items()}
     return {
         "state":      matched,
         "best_model": info["best_model"],
@@ -196,10 +200,7 @@ def compare(state: str):
         raise HTTPException(404, f"state '{state}' not found")
 
     out = {}
-    for name, res in model_results.items():
-        r = res.get(matched)
-        if not result_is_usable(r):
-            continue
+    for name, r in _state_candidates(matched).items():
         out[name] = {
             "mape": round(r["mape"], 2),
             "rmse": round(r["rmse"], 2),
@@ -214,6 +215,6 @@ def compare(state: str):
 
     return {
         "state":      matched,
-        "best_model": selection[matched]["best_model"],
+        "best_model": _selected(matched)["best_model"],
         "models":     out,
     }
